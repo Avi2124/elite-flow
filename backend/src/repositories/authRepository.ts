@@ -1,4 +1,5 @@
 import { prisma } from "../config/database.js";
+import { generateNameShortCode } from "../utils/nameCode.js";
 
 export const findUserByEmail = async (email: string) =>
   prisma.user.findFirst({
@@ -9,11 +10,33 @@ export const findUserByEmail = async (email: string) =>
   });
 
 export const createCompany = async (name: string, email: string) => {
-    return prisma.company.create({
+  const baseCode = generateNameShortCode(name);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const companyCode =
+      attempt === 0 ? baseCode : `${baseCode}${attempt + 1}`;
+    try {
+      return await prisma.company.create({
         data: {
-            name, email
+          name,
+          email,
+          companyCode,
         },
-    });
+      });
+    } catch (error) {
+      const isUniqueConflict = typeof error === "object" && error !== null && "code" in error && error.code === "P2002";
+      if (!isUniqueConflict) {
+        throw error;
+      }
+      const existingCode = await prisma.company.findUnique({
+        where: { companyCode },
+        select: { id: true },
+      });
+      if (!existingCode) {
+        throw error;
+      }
+    }
+  }
+  throw new Error("Unable to generate a unique company code");
 };
 
 export const createUser = async (data: {
@@ -33,11 +56,62 @@ export const createUser = async (data: {
     });
 };
 
-export const createEmailVerificationToken = async (
-    userId: string,
-    token: string,
-    expiresAt: Date
-) => {
+export const createRegistration = async (data: {
+  name: string;
+  email: string;
+  password: string;
+  companyName: string;
+  verificationToken: string;
+  verificationTokenExpiresAt: Date;
+}) => {
+  const baseCode = generateNameShortCode(data.companyName);
+  for(let attempt = 0; attempt < 100; attempt++) {
+    const companyCode = attempt === 0 ? baseCode : `${baseCode}${attempt + 1}`;
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const company = await tx.company.create({
+          data: {
+            name: data.companyName,
+            email: data.email,
+            companyCode,
+          },
+        });
+        const user = await tx.user.create({
+          data: {
+            name: data.name,
+            email: data.email,
+            password: data.password,
+            companyId: company.id,
+            role: "ADMIN"
+          },
+        });
+        await tx.emailVerificationToken.create({
+          data: {
+            userId: user.id,
+            token: data.verificationToken,
+            expiresAt: data.verificationTokenExpiresAt
+          },
+        });
+        return {company, user};
+      });
+    } catch (error) {
+      const isUniqueConflict = typeof error === "object" && error !== null && "code" in error && error.code === "P2002";
+      if(!isUniqueConflict) {
+        throw error;
+      }
+      const existingCode = await prisma.company.findUnique({
+        where: {companyCode},
+        select: {id: true}
+      });
+      if(!existingCode) {
+        throw error;
+      }
+    }
+  }
+  throw new Error("Unable to generate a unique company code");
+};
+
+export const createEmailVerificationToken = async (userId: string, token: string, expiresAt: Date) => {
     return prisma.emailVerificationToken.create({
         data: {
             userId,
@@ -47,11 +121,7 @@ export const createEmailVerificationToken = async (
     });
 };
 
-export const createRefreshToken = async (
-  userId: string,
-  token: string,
-  expiresAt: Date
-) => {
+export const createRefreshToken = async (userId: string, token: string, expiresAt: Date) => {
   return prisma.refreshToken.create({
     data: {
       userId,
@@ -61,16 +131,21 @@ export const createRefreshToken = async (
   });
 };
 
-export const findRefreshToken = async (token: string) => {
-    return prisma.refreshToken.findUnique({
-        where: {
-            token,
-        },
+export const findRefreshToken = async (token: string) =>
+  prisma.refreshToken.findUnique({
+    where: { token },
+    include: {
+      user: {
         include: {
-            user: true,
+          company: {
+            select: {
+              isSuspended: true,
+            },
+          },
         },
-    });
-};
+      },
+    },
+  });
 
 export const revokeRefreshToken = async (token: string) => {
   return prisma.refreshToken.update({
@@ -83,11 +158,7 @@ export const revokeRefreshToken = async (token: string) => {
   });
 };
 
-export const createPasswordResetToken = async (
-  userId: string,
-  token: string,
-  expiresAt: Date
-) => {
+export const createPasswordResetToken = async (userId: string, token: string, expiresAt: Date) => {
   return prisma.passwordResetToken.create({
     data: {
       userId,
@@ -119,10 +190,7 @@ export const markPasswordResetTokenAsUsed = async (tokenId: string) => {
   });
 };
 
-export const updateUserPassword = async (
-  userId: string,
-  password: string
-) => {
+export const updateUserPassword = async (userId: string, password: string) => {
   return prisma.user.update({
     where: {
       id: userId,
@@ -133,11 +201,7 @@ export const updateUserPassword = async (
   });
 };
 
-export const createLoginOtp = async (
-  userId: string,
-  otpHash: string,
-  expiresAt: Date
-) => {
+export const createLoginOtp = async (userId: string, otpHash: string, expiresAt: Date) => {
   return prisma.loginOtp.create({
     data: {
       userId,
@@ -195,9 +259,7 @@ export const invalidateLoginOtp = async (otpId: string) => {
   });
 };
 
-export const findLatestEmailVerificationToken = async (
-  userId: string
-) => {
+export const findLatestEmailVerificationToken = async (userId: string) => {
   return prisma.emailVerificationToken.findFirst({
     where: {
       userId,

@@ -7,15 +7,34 @@ interface RecordPaymentIntentFailureInput {
   failureMessage: string | null;
 }
 
-export const createPayment = async (data: {
+type PaymentPurpose = "NEW_SUBSCRIPTION" | "RENEWAL" | "PLAN_CHANGE"; 
+
+interface CreatePaymentInput {
   companyId: string;
   planId: string;
   amount: number;
   currency: string;
-  purpose?: "NEW_SUBSCRIPTION" | "RENEWAL" | "PLAN_CHANGE";
+  purpose?: PaymentPurpose;
   renewalForSubscriptionId?: string;
   planChangeForSubscriptionId?: string;
-}) => {
+}
+
+interface ReserveNewSubscriptionPaymentInput {
+  companyId: string;
+  planId: string;
+  amount: number;
+  currency: string;
+}
+
+interface ReserveSubscriptionPaymentInput {
+  companyId: string;
+  subscriptionId: string;
+  planId: string;
+  amount: number;
+  currency: string;
+}
+
+export const createPayment = async (data: CreatePaymentInput) => {
   return prisma.payment.create({
     data: {
       companyId: data.companyId,
@@ -109,8 +128,7 @@ export const updatePaymentSuccess = async (paymentId: string,
     stripePaymentIntentId?: string;
     subscriptionId?: string;
     paidAt?: Date;
-  }
-) => {
+  }) => {
   return prisma.payment.update({
     where: {
       id: paymentId,
@@ -124,10 +142,7 @@ export const updatePaymentSuccess = async (paymentId: string,
   });
 };
 
-export const updatePaymentStatus = async (
-  paymentId: string,
-  status: "FAILED" | "EXPIRED" | "REFUNDED"
-) => {
+export const updatePaymentStatus = async (paymentId: string, status: "FAILED" | "EXPIRED" | "REFUNDED") => {
   return prisma.payment.update({
     where: {
       id: paymentId,
@@ -215,12 +230,7 @@ export const claimReviewRequiredPayment = async (paymentId: string) => {
   });
 };
 
-export const recordPaymentIntentFailure = async ({
-  paymentId,
-  paymentIntentId,
-  failureCode,
-  failureMessage,
-}: RecordPaymentIntentFailureInput) => {
+export const recordPaymentIntentFailure = async ({paymentId, paymentIntentId, failureCode, failureMessage}: RecordPaymentIntentFailureInput) => {
   return prisma.payment.updateMany({
     where: {
       id: paymentId,
@@ -246,28 +256,7 @@ export const recordPaymentIntentFailure = async ({
   });
 };
 
-// export const findPendingRenewalPayment = async (renewalForSubscriptionId: string) => {
-//   return prisma.payment.findFirst({
-//     where: {
-//       renewalForSubscriptionId,
-//       purpose: "RENEWAL",
-//       status: {
-//         in: ["PENDING", "REVIEW_REQUIRED"],
-//       },
-//     },
-//     orderBy: {
-//       createdAt: "desc",
-//     },
-//   });
-// };
-
-export const reserveRenewalPayment = async (data: {
-  companyId: string;
-  subscriptionId: string;
-  planId: string;
-  amount: number;
-  currency: string;
-}) => {
+export const reserveRenewalPayment = async (data: ReserveSubscriptionPaymentInput) => {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`
       SELECT pg_advisory_xact_lock(
@@ -277,7 +266,6 @@ export const reserveRenewalPayment = async (data: {
         )
       )
     `;
-
     const existingPayment = await tx.payment.findFirst({
       where: {
         companyId: data.companyId,
@@ -307,12 +295,7 @@ export const reserveRenewalPayment = async (data: {
   });
 };
 
-export const reserveNewSubscriptionPayment = async (data: {
-  companyId: string;
-  planId: string;
-  amount: number;
-  currency: string;
-}) => {
+export const reserveNewSubscriptionPayment = async (data: ReserveNewSubscriptionPaymentInput) => {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`
       SELECT pg_advisory_xact_lock(
@@ -322,12 +305,13 @@ export const reserveNewSubscriptionPayment = async (data: {
         )
       )
     `;
-
     const existingPayment = await tx.payment.findFirst({
       where: {
         companyId: data.companyId,
         purpose: "NEW_SUBSCRIPTION",
-        status: "PENDING",
+        status: {
+          in: ["PENDING", "REVIEW_REQUIRED"],
+        },
       },
       orderBy: {
         createdAt: "desc",
@@ -348,13 +332,7 @@ export const reserveNewSubscriptionPayment = async (data: {
   });
 };
 
-export const reservePlanChangePayment = async (data: {
-  companyId: string;
-  subscriptionId: string;
-  planId: string;
-  amount: number;
-  currency: string;
-}) => {
+export const reservePlanChangePayment = async (data: ReserveSubscriptionPaymentInput) => {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`
       SELECT pg_advisory_xact_lock(

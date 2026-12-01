@@ -1,6 +1,6 @@
 import type { Response } from "express";
 import type { AuthenticatedRequest } from "../middleware/authMiddleware.js";
-import {createNewPlan, getAllPlans, getPlan, editPlan, changePlanStatus} from "../services/planService.js";
+import {createNewPlan, getAllPlans, getPlan, editPlan, changePlanStatus, getPlanForSuperadmin} from "../services/planService.js";
 import {createPlanSchema, updatePlanSchema, updatePlanStatusSchema} from "../validators/planValidator.js";
 
 export const createPlanController = async (req: AuthenticatedRequest, res: Response) => {
@@ -101,6 +101,40 @@ export const updatePlanStatusController = async (req: AuthenticatedRequest, res:
     return res.status(400).json({
       success: false,
       message: error instanceof Error ? error.message : "Failed to update plan status",
+    });
+  }
+};
+
+export const getAllPlansForSuperadminController = async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const plans = await getAllPlans(true);
+    return res.status(200).json({
+      success: true,
+      data: plans,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Failed to get all plans",
+    });
+  }
+};
+
+export const getPlanForSuperadminController = async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const plan = await getPlanForSuperadmin(
+      String(req.params.planId)
+    );
+    return res.status(200).json({
+      success: true,
+      data: plan,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Failed to get plan";
+    return res.status(message === "Plan not found" ? 404 : 500).json({
+      success: false,
+      message,
     });
   }
 };

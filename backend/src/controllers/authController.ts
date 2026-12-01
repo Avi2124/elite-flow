@@ -1,24 +1,7 @@
 import { Request, Response } from "express";
-import {
-  forgotPasswordSchema,
-  loginSchema,
-  registerSchema,
-  requestOtpSchema,
-  resetPasswordSchema,
-  verifyOtpSchema,
-} from "../validators/authValidator.js";
-import {
-  forgotPassword,
-  loginUser,
-  logoutUser,
-  refreshAccessToken,
-  registerUser,
-  resetPassword,
-} from "../services/authService.js";
-import {
-  resendVerificationEmail,
-  verifyEmail,
-} from "../services/emailVerificationService.js";
+import { forgotPasswordSchema, loginSchema, registerSchema, requestOtpSchema, resetPasswordSchema, verifyOtpSchema } from "../validators/authValidator.js";
+import { forgotPassword, loginUser, logoutUser, refreshAccessToken, registerUser, resetPassword } from "../services/authService.js";
+import { resendVerificationEmail, verifyEmail } from "../services/emailVerificationService.js";
 import { requestLoginOtp, verifyLoginOtp } from "../services/otpService.js";
 import { refreshCookieConfig } from "../config/cookie.js";
 
@@ -28,10 +11,10 @@ export const register = async (req: Request, res: Response) => {
     const result = await registerUser(data);
     return res.status(201).json({
       success: true,
-      message:
-        "Registration successful. Please check your email to verify your account.",
+      message: "Registration successful. Please check your email to verify your account.",
       data: {
         user: result.user,
+        company: result.company,
       },
     });
   } catch (error) {

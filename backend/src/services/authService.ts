@@ -1,4 +1,4 @@
-import { createCompany, createEmailVerificationToken, createPasswordResetToken, createRefreshToken, createUser, findPasswordResetToken, findRefreshToken, findUserByEmail, markPasswordResetTokenAsUsed, revokeRefreshToken, updateUserPassword } from "../repositories/authRepository.js";
+import { createCompany, createEmailVerificationToken, createPasswordResetToken, createRefreshToken, createRegistration, createUser, findPasswordResetToken, findRefreshToken, findUserByEmail, markPasswordResetTokenAsUsed, revokeRefreshToken, updateUserPassword } from "../repositories/authRepository.js";
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from "../utils/jwt.js";
 import { comparePassword, hashPassword } from "../utils/password.js";
 import { generateRandomToken } from "../utils/token.js";
@@ -10,40 +10,43 @@ import { passwordResetEmailTemplate } from "../templates/passwordResetEmail.js";
 import { authConfig } from "../config/auth.js";
 
 export const registerUser = async (data: RegisterInput) => {
-    const existingUSer = await findUserByEmail(data.email);
-    if(existingUSer) {
-        throw new Error("Email is already registered");
-    }
-    const hashedPassword = await hashPassword(data.password);
-    const company = await createCompany(data.companyName, data.email);
-    const user = await createUser({
-        name: data.name,
-        email: data.email,
-        password: hashedPassword,
-        companyId: company.id
-    });
-    const verificationToken = generateRandomToken();
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    await createEmailVerificationToken(user.id, verificationToken, expiresAt);
-    const verificationUrl =
-  `${process.env.FRONTEND_URL}/verify-email?token=${verificationToken}`;
-
-await sendEmail({
-  to: user.email,
-  subject: "Verify your EliteFlow email",
-  html: verificationEmailTemplate(
-    user.name,
-    verificationUrl
-  ),
-});
-    return {
-        user: {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            role: user.role
-        },
-    };
+  const existingUser = await findUserByEmail(data.email);
+  if (existingUser) {
+    throw new Error("Email is already registered");
+  }
+  const hashedPassword = await hashPassword(data.password);
+  const verificationToken = generateRandomToken();
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const { company, user } = await createRegistration({
+    name: data.name,
+    email: data.email,
+    password: hashedPassword,
+    companyName: data.companyName,
+    verificationToken,
+    verificationTokenExpiresAt: expiresAt,
+  });
+  const verificationUrl = `${process.env.FRONTEND_URL}/verify-email?token=${verificationToken}`;
+  await sendEmail({
+    to: user.email,
+    subject: "Verify your EliteFlow email",
+    html: verificationEmailTemplate(
+      user.name,
+      verificationUrl
+    ),
+  });
+  return {
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    },
+    company: {
+      id: company.id,
+      name: company.name,
+      companyCode: company.companyCode,
+    },
+  };
 };
 
 export const loginUser = async (data: LoginInput) => {
@@ -128,6 +131,10 @@ export const refreshAccessToken = async (refreshToken: string) => {
 
     if(user.status !== "ACTIVE") {
         throw new Error("Your account is inactive");
+    }
+
+    if (user.company?.isSuspended) {
+      throw new Error("Your company account is suspended");
     }
 
     const accessToken = generateAccessToken({
