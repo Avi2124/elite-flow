@@ -1,4 +1,5 @@
 import { prisma } from "../config/database.js";
+import { generateNameShortCode } from "../utils/nameCode.js";
 
 export type ProjectStatus = "PLANNING" | "ACTIVE" | "COMPLETED" | "ON_HOLD" | "CANCELLED";
 export type ProjectSortField = "createdAt" | "updatedAt" | "name" | "startDate" | "endDate";
@@ -79,18 +80,40 @@ export const createProject = async (data: {
   description?: string;
   startDate?: Date;
   endDate?: Date;
-  taskCodePrefix: string;
 }) => {
-  return prisma.project.create({
-    data: {
-      companyId: data.companyId,
-      name: data.name,
-      description: data.description,
-      startDate: data.startDate,
-      endDate: data.endDate,
-      taskCodePrefix: data.taskCodePrefix,
-    },
-  });
+  const baseCode = generateNameShortCode(data.name);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const projectCode = attempt === 0 ? baseCode : `${baseCode}${attempt + 1}`;
+    try {
+      return await prisma.project.create({
+        data: {
+          companyId: data.companyId,
+          name: data.name,
+          description: data.description,
+          startDate: data.startDate,
+          endDate: data.endDate,
+          projectCode,
+          taskCodePrefix: projectCode,
+        },
+      });
+    } catch (error) {
+      const isUniqueConflict = typeof error === "object" && error !== null && "code" in error && error.code === "P2002";
+      if (!isUniqueConflict) {
+        throw error;
+      }
+      const existingProject = await prisma.project.findFirst({
+        where: {
+          companyId: data.companyId,
+          projectCode,
+        },
+        select: { id: true },
+      });
+      if (!existingProject) {
+        throw error;
+      }
+    }
+  }
+  throw new Error("Unable to generate a unique project code");
 };
 
 export const updateProject = async (
