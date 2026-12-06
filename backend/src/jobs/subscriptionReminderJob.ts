@@ -11,15 +11,10 @@ const reminderDays = [
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LEASE_MS = 5 * 60 * 1000;
 
-
-export const findSubscriptionsExpiringBetween = (start: Date, end: Date) =>
+const findSubscriptionsExpiringBetween = (start: Date, end: Date) =>
   prisma.subscription.findMany({
-    where: {
-      status: {in: ["ACTIVE", "TRIAL"]},
-      startDate: {lte: new Date()},
-      endDate: {gte: start, lte: end},
-    },
-    include: {company: true, plan: true},
+    where: { endDate: { gte: start, lte: end } },
+    include: { company: true, plan: true },
   });
 
 const runSubscriptionReminderJob = async () => {

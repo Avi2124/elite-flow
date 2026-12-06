@@ -3,84 +3,51 @@ import {createSubscription, findCompanySubscription, findPlanByIdForSubscription
   cancelSubscription, expireCompanySubscriptions, findCompanySubscriptionById} from "../repositories/subscriptionRepository.js";
 
 export const createCompanySubscription = async (companyId: string, planId: string) => {
-  const now = new Date();
+  const plan = await findPlanByIdForSubscription(planId);
+  if (!plan) {
+    throw new Error("Plan not found or inactive");
+  }
+  if (Number(plan.price) !== 0) {
+    throw new Error("Paid plans require Stripe Checkout");
+  }
   return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`
-      SELECT pg_advisory_xact_lock(
-        hashtextextended(${`subscription_lifecycle:${companyId}`}, 0)
-      )
-    `;
-    const company = await tx.company.findUnique({
-      where: { id: companyId },
-      select: {
-        id: true,
-        trialUsedAt: true,
-        isSuspended: true,
-      },
-    });
-    if (!company) {
-      throw new Error("Company not found");
-    }
-    if (company.isSuspended) {
-      throw new Error("Suspended companies cannot start a trial");
-    }
-    if (company.trialUsedAt) {
-      throw new Error("Your company has already used its trial");
-    }
-    const plan = await tx.plan.findFirst({
-      where: {id: planId, isActive: true},
-    });
-    if (!plan) {
-      throw new Error("Trial plan not found or inactive");
-    }
-    if (Number(plan.price) !== 0) {
-      throw new Error("Only a free trial plan can be used here");
-    }
-    if (plan.durationDays <= 0) {
-      throw new Error("Trial duration must be greater than zero");
-    }
     const existingSubscription = await tx.subscription.findFirst({
       where: {
         companyId,
-        status: { in: ["ACTIVE", "TRIAL"] },
+        status: {
+          in: ["ACTIVE", "TRIAL"],
+        },
         OR: [
           { endDate: null },
-          { endDate: { gt: now } },
+          { endDate: { gt: new Date() } },
         ],
       },
-      select: { id: true },
     });
     if (existingSubscription) {
       throw new Error("Company already has an active subscription");
     }
-    const trialClaim = await tx.company.updateMany({
-      where: {
-        id: companyId,
-        trialUsedAt: null,
-        isSuspended: false,
-      },
-      data: {
-        trialUsedAt: now,
-        isActive: true,
-      },
-    });
-    if (trialClaim.count !== 1) {
-      throw new Error("Your company has already used its trial");
-    }
-    const endDate = new Date(now);
-    endDate.setDate(endDate.getDate() + plan.durationDays);
-    return tx.subscription.create({
+    const subscription = await tx.subscription.create({
       data: {
         companyId,
         planId: plan.id,
-        status: "TRIAL",
-        startDate: now,
-        endDate,
+        status: "ACTIVE",
+        startDate: new Date(),
+        endDate: null,
       },
       include: {
         plan: true,
       },
     });
+    await tx.company.updateMany({
+      where: {
+        id: companyId,
+        isSuspended: false,
+      },
+      data: {
+        isActive: true,
+      },
+    });
+    return subscription;
   });
 };
 
@@ -116,23 +83,20 @@ export const getCompanySubscriptionHistory = async (companyId: string) => {
 //   });
 // };
 
-export const changeCompanyPlan = async (_companyId: string, _planId: string): Promise<never> => {
-  throw new Error("Direct plan changes are temporarily disabled. " + "Plan changes must use the Stripe Checkout payment flow.");
+export const changeCompanyPlan = async (
+  _companyId: string,
+  _planId: string,
+): Promise<never> => {
+  throw new Error(
+    "Direct plan changes are temporarily disabled. " +
+      "Plan changes must use the Stripe Checkout payment flow.",
+  );
 };
 
 export const cancelCompanySubscription = async (companyId: string) => {
   const subscription = await findCompanySubscription(companyId);
   if (!subscription) {
     throw new Error("No active subscription found for this company");
-  }
-  if (subscription.cancelAtPeriodEnd) {
-    throw new Error("Subscription cancellation is already scheduled");
-  }
-  if (!subscription.endDate) {
-    throw new Error("Subscription expiry date is missing");
-  }
-  if (subscription.endDate <= new Date()) {
-    throw new Error("Subscription has already expired");
   }
   return cancelSubscription(subscription.id);
 };
@@ -150,37 +114,12 @@ export const requireActiveSubscription = async (companyId: string) => {
 
 export const expireSubscriptions = async () => {
   const now = new Date();
+
   await prisma.$transaction(async (tx) => {
-    const dueSubscriptions = await tx.subscription.findMany({
-      where: {
-        status: { in: ["ACTIVE", "TRIAL"] },
-        endDate: {
-          not: null,
-          lte: now,
-        },
-      },
-      select: {
-        companyId: true,
-      },
-    });
-    const affectedCompanyIds = [...new Set(dueSubscriptions.map((subscription) => subscription.companyId))];
+    // 1. Mark subscriptions as expired when their end date has passed.
     await tx.subscription.updateMany({
       where: {
         status: { in: ["ACTIVE", "TRIAL"] },
-        cancelAtPeriodEnd: true,
-        endDate: {
-          not: null,
-          lte: now,
-        },
-      },
-      data: {
-        status: "CANCELLED",
-      },
-    });
-    await tx.subscription.updateMany({
-      where: {
-        status: { in: ["ACTIVE", "TRIAL"] },
-        cancelAtPeriodEnd: false,
         endDate: {
           not: null,
           lte: now,
@@ -190,10 +129,32 @@ export const expireSubscriptions = async () => {
         status: "EXPIRED",
       },
     });
-    for (const companyId of affectedCompanyIds) {
+
+    // 2. Find active, non-suspended companies with expired subscriptions.
+    const companies = await tx.company.findMany({
+      where: {
+        isActive: true,
+        isSuspended: false,
+        subscriptions: {
+          some: {
+            status: "EXPIRED",
+            endDate: {
+              not: null,
+              lte: now,
+            },
+          },
+        },
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    for (const company of companies) {
+      // 3. Check whether the company has another valid subscription.
       const validSubscription = await tx.subscription.findFirst({
         where: {
-          companyId,
+          companyId: company.id,
           status: { in: ["ACTIVE", "TRIAL"] },
           startDate: { lte: now },
           OR: [
@@ -205,12 +166,18 @@ export const expireSubscriptions = async () => {
           id: true,
         },
       });
+
+      // 4. Keep the company active if another valid subscription exists.
       if (validSubscription) {
         continue;
       }
+
+      // 5. Deactivate active regular users only.
+      // Keep the Company Admin active for restricted billing access.
+      // Do not affect platform administrators or already inactive users.
       await tx.user.updateMany({
         where: {
-          companyId,
+          companyId: company.id,
           role: "USER",
           status: "ACTIVE",
           deletedAt: null,
@@ -220,19 +187,30 @@ export const expireSubscriptions = async () => {
           deactivationReason: "SUBSCRIPTION_EXPIRED",
         },
       });
+
+      // IMPORTANT:
+      // Do not set company.isActive = false.
+      // The Company Admin must remain able to access the
+      // restricted billing and read-only experience.
     }
   });
 };
 
-export const getSubscriptionRenewalEligibility = async (companyId: string, subscriptionId: string) => {
-  const subscription = await findCompanySubscriptionById(subscriptionId, companyId);
+export const getSubscriptionRenewalEligibility = async (
+  companyId: string,
+  subscriptionId: string,
+) => {
+  const subscription = await findCompanySubscriptionById(
+    subscriptionId,
+    companyId,
+  );
   if (!subscription) {
     throw new Error("Subscription not found for this company");
   }
   if (!subscription.endDate) {
     return {
       eligible: false,
-      reason: "Subscription expiry date is missing",
+      reason: "This subscription is not currently active",
       subscription,
       renewalOpensAt: null,
     };
@@ -244,14 +222,6 @@ export const getSubscriptionRenewalEligibility = async (companyId: string, subsc
     return {
       eligible: false,
       reason: "This subscription is not currently active",
-      subscription,
-      renewalOpensAt,
-    };
-  }
-  if (subscription.cancelAtPeriodEnd) {
-    return {
-      eligible: false,
-      reason: "This subscription is scheduled for cancellation and cannot be renewed",
       subscription,
       renewalOpensAt,
     };

@@ -1,7 +1,7 @@
 import type Stripe from "stripe";
-import {prisma} from "../config/database.js";
+import { prisma } from "../config/database.js";
 import {findPaymentByCheckoutSessionId, findPaymentById, markPaymentReviewRequired} from "../repositories/paymentRepository.js";
-import {findActivePlanById} from "../repositories/planRepository.js";
+import { findActivePlanById } from "../repositories/planRepository.js";
 
 interface CheckoutProcessingOptions {
   allowReviewRequired?: boolean;
@@ -13,7 +13,9 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
     return;
   }
   const metadata = session.metadata;
+
   let payment = await findPaymentByCheckoutSessionId(session.id);
+  
   if (!payment && metadata?.paymentId) {
     payment = await findPaymentById(metadata.paymentId);
   }
@@ -34,9 +36,6 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
     if (payment.stripeCheckoutSessionId !== session.id) {
       throw new Error(`Payment ${payment.id} is already successful with a different Checkout Session`);
     }
-    if (!payment.subscriptionId) {
-      throw new Error(`Payment ${payment.id} is successful but has no associated subscription`);
-    }
     return;
   }
   if (payment.status === "REVIEW_REQUIRED" && !options.allowReviewRequired) {
@@ -46,9 +45,8 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
     throw new Error(`Payment ${payment.id} cannot be processed from status ${payment.status}`);
   }
   if (metadata?.paymentId !== payment.id || metadata?.companyId !== payment.companyId || metadata?.planId !== payment.planId ||
-    metadata?.purpose !== payment.purpose || (payment.purpose === "RENEWAL" && metadata?.renewalForSubscriptionId !==
-        payment.renewalForSubscriptionId) || (payment.purpose === "PLAN_CHANGE" && metadata?.planChangeForSubscriptionId !==
-        payment.planChangeForSubscriptionId)
+  metadata?.purpose !== payment.purpose || (payment.purpose === "RENEWAL" && metadata?.renewalForSubscriptionId !== payment.renewalForSubscriptionId) ||
+  (payment.purpose === "PLAN_CHANGE" && metadata?.planChangeForSubscriptionId !== payment.planChangeForSubscriptionId)
   ) {
     throw new Error("Checkout Session metadata does not match payment");
   }
@@ -57,22 +55,14 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
     throw new Error("The purchased plan is no longer active");
   }
   const expectedAmount = Math.round(Number(payment.amount) * 100);
-  if (session.amount_total !== expectedAmount || session.currency?.toLowerCase() !== payment.currency.toLowerCase()
-  ) {
+
+  if (session.amount_total !== expectedAmount || session.currency?.toLowerCase() !== payment.currency.toLowerCase()) {
     throw new Error("Stripe payment amount or currency does not match");
   }
   const now = new Date();
   const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
   try {
     await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`
-        SELECT pg_advisory_xact_lock(
-          hashtextextended(
-            ${`subscription_lifecycle:${payment.companyId}`},
-            0
-          )
-        )
-      `;
       const claimedPayment = await tx.payment.updateMany({
         where: {
           id: payment.id,
@@ -87,17 +77,19 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
           }),
         },
       });
+      // Another process has already claimed or processed this payment.
       if (claimedPayment.count === 0) {
         const latestPayment = await tx.payment.findUnique({
           where: {
             id: payment.id,
           },
-        });
-        if (latestPayment?.status === "SUCCESS" && latestPayment.stripeCheckoutSessionId === session.id && latestPayment.subscriptionId
-        ) {
+        });      
+        if (latestPayment?.status === "SUCCESS") {
+          // Another webhook or process already completed this payment.
           return;
-        }
-        throw new Error(`Payment ${payment.id} could not be claimed. Current status: ${latestPayment?.status ?? "NOT_FOUND"}`);
+        }      
+        throw new Error(`Payment ${payment.id} could not be claimed. Current status: ${latestPayment?.status ?? "NOT_FOUND"}`,
+        );
       }
       let startDate = now;
       if (payment.purpose === "RENEWAL") {
@@ -108,93 +100,103 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
           where: {
             id: payment.renewalForSubscriptionId,
             companyId: payment.companyId,
-            status: {in: ["ACTIVE", "TRIAL"]},
-            startDate: {lte: now},
-            endDate: {gt: now},
+            status: { in: ["ACTIVE", "TRIAL"] },
           },
         });
         if (!currentSubscription) {
           throw new Error("Renewal subscription not found; payment requires review");
         }
-        if (currentSubscription.cancelAtPeriodEnd) {
-          throw new Error("Subscription is scheduled for cancellation. Renewal payment requires review.");
-        }
         if (!currentSubscription.endDate) {
-          throw new Error("Subscription expiry date is missing; payment requires review.");
+          throw new Error("Permanent Free subscriptions cannot use the paid renewal flow. Use plan upgrade checkout instead.");
         }
+        // const existingRenewal = await tx.subscription.findFirst({
+        //   where: {
+        //     companyId: payment.companyId,
+        //     renewedFromSubscriptionId: currentSubscription.id,
+        //     status: {
+        //       in: ["ACTIVE", "TRIAL"],
+        //     },
+        //   },
+        // });
         const existingRenewal = await tx.subscription.findFirst({
-          where: {renewedFromSubscriptionId: currentSubscription.id},
+           where: {
+             renewedFromSubscriptionId: currentSubscription.id,
+           },
         });
         if (existingRenewal) {
           throw new Error("A renewal period already exists for this subscription. Payment requires review.");
         }
+        // Preserve remaining subscription time when paid before expiry.
         startDate = currentSubscription.endDate > now ? currentSubscription.endDate : now;
-      }
-      else if (payment.purpose === "PLAN_CHANGE") {
+      } else if (payment.purpose === "PLAN_CHANGE") {
         if (!payment.planChangeForSubscriptionId) {
           throw new Error("Plan-change subscription reference is missing");
         }
+
         const currentSubscription = await tx.subscription.findFirst({
           where: {
             id: payment.planChangeForSubscriptionId,
             companyId: payment.companyId,
-            status: {in: ["ACTIVE", "TRIAL"]},
-            startDate: {lte: now},
-            endDate: {gt: now},
+            status: { in: ["ACTIVE", "TRIAL"] },
+            startDate: { lte: now },
+            OR: [{ endDate: null }, { endDate: { gt: now } }],
           },
         });
         if (!currentSubscription) {
           throw new Error("The current subscription is no longer valid. Payment requires review.");
         }
-        if (currentSubscription.cancelAtPeriodEnd) {
-          throw new Error("The current subscription is scheduled for cancellation. Payment requires review.");
-        }
         if (currentSubscription.planId === payment.planId) {
           throw new Error("The company is already subscribed to the requested plan. Payment requires review.");
         }
-        const futureSubscription = await tx.subscription.findFirst({
+        // Preserve the previous subscription as history.
+        await tx.subscription.updateMany({
           where: {
             companyId: payment.companyId,
-           status: {in: ["ACTIVE", "TRIAL"]},
-            startDate: {gt: now},
+            status: {
+              in: ["ACTIVE", "TRIAL"],
+            },
+            OR: [
+              { endDate: null },
+              { endDate: { gt: now } },
+            ],
           },
-          select: {id: true},
-        });
-        if (futureSubscription) {
-          throw new Error("A future subscription already exists. The plan change cannot be completed. Payment requires review.");
-        }
-        const cancelledSubscription = await tx.subscription.updateMany({
-          where: {
-            id: currentSubscription.id,
-            companyId: payment.companyId,
-            status: {in: ["ACTIVE", "TRIAL"]},
-            startDate: {lte: now},
-            endDate: {gt: now},
-            cancelAtPeriodEnd: false,
+          data: {
+            status: "CANCELLED",
           },
-          data: {status: "CANCELLED"},
-        });
-        if (cancelledSubscription.count !== 1) {
-          throw new Error("The current subscription changed during plan processing. Payment requires review.");
-        }
+        });        
+        // The new plan starts immediately after successful payment.
         startDate = now;
-      }
-      else if (payment.purpose === "NEW_SUBSCRIPTION") {
+      } else {
+        // Check whether the company already has a valid subscription.
         const activeSubscriptions = await tx.subscription.findMany({
           where: {
             companyId: payment.companyId,
-            status: {in: ["ACTIVE", "TRIAL"]},
-            startDate: {lte: now},
-            OR: [{endDate: null},{endDate: {gt: now}}],
+            status: { in: ["ACTIVE", "TRIAL"] },
+            startDate: { lte: now },
+            OR: [{ endDate: null }, { endDate: { gt: now } }],
           },
-          select: {id: true},
+          include: {
+            plan: true,
+          },
         });
         if (activeSubscriptions.length > 0) {
-          throw new Error("Company already has an active subscription. Payment requires review.");
+          // A permanent Free subscription can be upgraded to a paid plan.
+          const freeSubscription = activeSubscriptions.find((subscription) =>
+              Number(subscription.plan.price) === 0 && subscription.status === "ACTIVE" && subscription.endDate === null,
+          );
+          if (!freeSubscription || activeSubscriptions.length !== 1) {
+            throw new Error("Company already has an active subscription; payment requires review");
+          }
+          // Preserve the Free subscription as history.
+          await tx.subscription.update({
+            where: {
+              id: freeSubscription.id,
+            },
+            data: {
+              status: "CANCELLED",
+            },
+          });
         }
-        startDate = now;
-      } else {
-        throw new Error(`Unsupported payment purpose: ${payment.purpose}`);
       }
       const endDate = new Date(startDate);
       endDate.setDate(endDate.getDate() + plan.durationDays);
@@ -206,8 +208,7 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
           startDate,
           endDate,
           ...(payment.purpose === "RENEWAL" && {
-            renewedFromSubscriptionId:
-              payment.renewalForSubscriptionId,
+            renewedFromSubscriptionId: payment.renewalForSubscriptionId,
           }),
         },
       });
@@ -219,6 +220,7 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
           subscriptionId: subscription.id,
         },
       });
+      // Reactivate the company without changing individual user statuses.
       await tx.company.updateMany({
         where: {
           id: payment.companyId,
@@ -228,6 +230,7 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
           isActive: true,
         },
       });
+
       await tx.user.updateMany({
         where: {
           companyId: payment.companyId,
@@ -245,7 +248,7 @@ export const handleCheckoutSessionCompleted = async (session: Stripe.Checkout.Se
     try {
       await markPaymentReviewRequired(
         payment.id,
-        paymentIntentId
+        paymentIntentId,
       );
     } catch (recoveryError) {
       console.error("Failed to mark payment for review:", {

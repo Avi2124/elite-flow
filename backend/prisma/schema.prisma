@@ -99,7 +99,6 @@ enum StripeWebhookEventStatus {
 
 model Company {
   id            String         @id @default(uuid())
-  companyCode   String?        @unique
   name          String
   email         String         @unique
   phone         String?
@@ -150,7 +149,6 @@ model User {
 model Project {
   id             String          @id @default(uuid())
   companyId      String
-  projectCode    String?
   name           String
   description    String?
   status         ProjectStatus   @default(PLANNING)
@@ -164,7 +162,7 @@ model Project {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  @@index([companyId, projectCode])
+  @@index([companyId])
   @@index([status])
 }
 
@@ -253,7 +251,6 @@ model Subscription {
   status                    SubscriptionStatus     @default(TRIAL)
   startDate                 DateTime
   endDate                   DateTime?
-  cancelAtPeriodEnd         Boolean                @default(false)
   company                   Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
   plan                      Plan                   @relation(fields: [planId], references: [id], onDelete: Restrict)
   payments                  Payment[]
