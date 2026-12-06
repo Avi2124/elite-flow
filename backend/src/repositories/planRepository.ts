@@ -20,11 +20,9 @@ export const createPlan = async (data: {
   });
 };
 
-export const findAllPlans = async () => {
+export const findAllPlans = async (includeInactive = false) => {
   return prisma.plan.findMany({
-    where: {
-      isActive: true,
-    },
+    where: includeInactive ? {} : {isActive: true},
     orderBy: {
       price: "asc",
     },
@@ -89,4 +87,20 @@ export const findActivePlanById = async (
       isActive: true,
     },
   });
+};
+
+export const findPlanUsageCounts = async (planId: string) => {
+  const [subscriptionCount, paymentCount] = await Promise.all([
+    prisma.subscription.count({
+      where: { planId },
+    }),
+    prisma.payment.count({
+      where: { planId },
+    }),
+  ]);
+  return {
+    subscriptionCount,
+    paymentCount,
+    hasUsage: subscriptionCount > 0 || paymentCount > 0,
+  };
 };

@@ -127,19 +127,30 @@ export const updateSubscriptionPlan = async (
   });
 };
 
-export const cancelSubscription = async (
-  subscriptionId: string
-) => {
-  return prisma.subscription.update({
-    where: {
-      id: subscriptionId,
-    },
-    data: {
-      status: "CANCELLED",
-    },
-    include: {
-      plan: true,
-    },
+export const cancelSubscription = async (subscriptionId: string) => {
+  return prisma.$transaction(async (tx) => {
+    const subscription = await tx.subscription.findUnique({
+      where: { id: subscriptionId },
+    });
+    if (!subscription) {
+      throw new Error("Subscription not found");
+    }
+    if (!["ACTIVE", "TRIAL"].includes(subscription.status)) {
+      throw new Error("Subscription is not active");
+    }
+    if (!subscription.endDate) {
+      throw new Error("Subscription expiry date is missing");
+    }
+    if (subscription.endDate <= new Date()) {
+      throw new Error("Subscription has already expired");
+    }
+    return tx.subscription.update({
+      where: { id: subscriptionId },
+      data: {
+        cancelAtPeriodEnd: true,
+      },
+      include: { plan: true },
+    });
   });
 };
 
@@ -155,18 +166,32 @@ export const countCompanyUsers = async (
 };
 
 export const expireCompanySubscriptions = async () => {
-  return prisma.subscription.updateMany({
-    where: {
-      status: {
-        in: ["TRIAL", "ACTIVE"],
+  const now = new Date();
+  return prisma.$transaction(async (tx) => {
+    const cancelled = await tx.subscription.updateMany({
+      where: {
+        status: { in: ["TRIAL", "ACTIVE"] },
+        cancelAtPeriodEnd: true,
+        endDate: { not: null, lte: now },
       },
-      endDate: {
-        lte: new Date(),
+      data: {
+        status: "CANCELLED",
       },
-    },
-    data: {
-      status: "EXPIRED",
-    },
+    });
+    const expired = await tx.subscription.updateMany({
+      where: {
+        status: { in: ["TRIAL", "ACTIVE"] },
+        cancelAtPeriodEnd: false,
+        endDate: { not: null, lte: now },
+      },
+      data: {
+        status: "EXPIRED",
+      },
+    });
+    return {
+      cancelled: cancelled.count,
+      expired: expired.count,
+    };
   });
 };
 

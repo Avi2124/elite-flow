@@ -10,6 +10,7 @@ export const getCurrentCompany = async (companyId: string) => {
 
   return {
     id: company.id,
+    companyCode: company.companyCode,
     name: company.name,
     email: company.email,
     phone: company.phone,
@@ -28,15 +29,13 @@ export const updateCurrentCompany = async (companyId: string, data: UpdateCompan
   if (data.email && data.email !== existingCompany.email) {
     const emailCompany = await findCompanyByEmail(data.email);
     if (emailCompany && emailCompany.id !== companyId) {
-      throw new Error(
-        "A company with this email already exists"
-      );
+      throw new Error("A company with this email already exists");
     }
   }
-
   const company = await updateCompany(companyId, data);
   return {
     id: company.id,
+    companyCode: company.companyCode,
     name: company.name,
     email: company.email,
     phone: company.phone,

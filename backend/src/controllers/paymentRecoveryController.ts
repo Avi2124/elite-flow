@@ -1,10 +1,13 @@
 import type { Request, Response } from "express";
+import { z } from "zod";
 import { recoverReviewRequiredPayment } from "../services/paymentRecoveryService.js";
+
+const paymentIdSchema = z.string().uuid();
 
 export const recoverPayment = async (req: Request, res: Response): Promise<void> => {
   try {
     const paymentId = req.params.paymentId;
-    if (!paymentId || Array.isArray(paymentId)) {
+    if (typeof paymentId !== "string" || !paymentIdSchema.safeParse(paymentId).success) {
       res.status(400).json({
         success: false,
         message: "A valid payment ID is required",
